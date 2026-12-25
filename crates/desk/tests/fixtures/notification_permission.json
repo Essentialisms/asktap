@@ -1,0 +1,10 @@
+{
+ "session_id": "00000000-1111-4222-8333-444444444444",
+ "transcript_path": "/home/dev/.claude/projects/-home-dev-shop-api/00000000-1111-4222-8333-444444444444.jsonl",
+ "cwd": "/home/dev/shop-api",
+ "scratchpad_dir": "/tmp/scratchpad",
+ "prompt_id": "p1",
+ "hook_event_name": "Notification",
+ "message": "Claude needs your permission",
+ "notification_type": "permission_prompt"
+}

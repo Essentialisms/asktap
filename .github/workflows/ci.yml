@@ -1,0 +1,87 @@
+name: ci
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'latest' }}
+  cancel-in-progress: true
+env:
+  RUST: "1.91.0"
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Secret scan, full history
+        run: |
+          v=8.30.0
+          curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v$v/gitleaks_${v}_linux_x64.tar.gz"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v$v/gitleaks_${v}_checksums.txt" | grep linux_x64 | sha256sum -c -
+          tar -xzf "gitleaks_${v}_linux_x64.tar.gz" gitleaks && rm gitleaks_*
+          ./gitleaks git --redact --verbose . && rm gitleaks
+      - run: rustup toolchain install $RUST --profile minimal --component clippy --component rustfmt && rustup default $RUST
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Public only, no private words, no personal data
+        run: cargo test --locked --test public_only
+  first-run:
+    name: first run on ${{ matrix.target }}
+    needs: check
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install $RUST --profile minimal --target ${{ matrix.target }} && rustup default $RUST
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install -y -q musl-tools
+      - name: Build the release archive
+        run: scripts/package.sh ${{ matrix.target }} dist
+      - name: Follow the README on a clean home folder
+        run: scripts/first-run.sh dist
+      - name: Hook contract, fail-safe, answer and byte-for-byte undo tests, against the release program
+        run: |
+          mkdir -p installed && tar -xzf dist/asktap-${{ matrix.target }}.tar.gz -C installed
+          ASKTAP_BIN="$PWD/installed/asktap" ASKTAP_LOGIN_ITEM=1 cargo test --locked --release --target ${{ matrix.target }} -p asktap --test install_undo --test fail_safe --test answers -- --test-threads 4
+      - uses: actions/upload-artifact@v5
+        with:
+          name: asktap-${{ matrix.target }}
+          path: dist/*.tar.gz
+          retention-days: 7
+  release:
+    # A tag makes a draft. A person looks at it and publishes it.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: first-run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft release with the archives that passed the tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "the tag and Cargo.toml differ"; exit 1; }
+          (cd dist && sha256sum asktap-*.tar.gz > SHA256SUMS && [ "$(wc -l < SHA256SUMS)" = 4 ])
+          scripts/formula.sh "$version" dist/SHA256SUMS > dist/asktap.rb
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes --title "AskTap $version" dist/*

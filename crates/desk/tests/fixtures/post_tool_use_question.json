@@ -1,0 +1,46 @@
+{
+ "session_id": "00000000-1111-4222-8333-444444444444",
+ "transcript_path": "/home/dev/.claude/projects/-home-dev-shop-api/00000000-1111-4222-8333-444444444444.jsonl",
+ "cwd": "/home/dev/shop-api",
+ "scratchpad_dir": "/tmp/scratchpad",
+ "prompt_id": "p1",
+ "permission_mode": "auto",
+ "effort": {
+  "level": "medium"
+ },
+ "model": "claude-haiku-5-5",
+ "context_window": {
+  "context_window_size": 1000000
+ },
+ "hook_event_name": "PostToolUse",
+ "tool_name": "AskUserQuestion",
+ "tool_input": {
+  "questions": [
+   {
+    "question": "Which colour do you prefer?",
+    "header": "Colour",
+    "options": [
+     {
+      "label": "Red",
+      "description": "Choose red as your preferred colour."
+     },
+     {
+      "label": "Green",
+      "description": "Choose green as your preferred colour."
+     },
+     {
+      "label": "Blue",
+      "description": "Choose blue as your preferred colour."
+     }
+    ],
+    "multiSelect": false
+   }
+  ]
+ },
+ "tool_response": {
+  "answers": {
+   "Which colour do you prefer?": "Blue"
+  }
+ },
+ "tool_use_id": "toolu_01"
+}

@@ -1,0 +1,27 @@
+[package]
+name = "asktap"
+description = "One place to see and answer every AI agent that is waiting on you"
+license = "AGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lib]
+name = "asktap_desk"
+
+[[bin]]
+name = "asktap"
+path = "src/main.rs"
+
+[dependencies]
+asktap-connector.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "json", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "signal", "macros"] }
+getrandom = "0.3"
+
+[dev-dependencies]
+sha2 = "0.10"
+toml_edit = "0.23"

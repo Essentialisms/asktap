@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/connector", "crates/desk"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+repository = "https://github.com/Essentialisms/asktap"
+
+[workspace.dependencies]
+asktap-connector = { path = "crates/connector" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = 0
