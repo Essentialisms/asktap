@@ -20,18 +20,28 @@ fn hash(s: &str) -> String {
     Sha256::digest(format!("asktap:{s}")).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Where this repository lives, from Cargo.toml: "owner/name".
+fn address() -> String {
+    let c = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    let a = c.lines().find_map(|l| l.strip_prefix("repository = \"https://github.com/")?.strip_suffix('"')).unwrap().to_lowercase();
+    assert!(a.split('/').count() == 2 && a.ends_with("/asktap"), "{a}");
+    a
+}
+
 /// The list holds hashes, so it doesn't name what it guards against.
 #[test]
 fn no_private_words() {
     let list = fs::read_to_string(root().join("scripts/private-words.sha256")).unwrap();
     let banned: HashSet<&str> = list.lines().filter(|l| !l.is_empty()).collect();
     assert!(banned.len() > 10);
+    let home = address();
     let mut found = vec![];
     for f in files() {
         if f.ends_with("LICENSE") || f.ends_with("Cargo.lock") {
             continue;
         }
-        let text = String::from_utf8_lossy(&fs::read(&f).unwrap()).to_lowercase();
+        // The repository's own public address, and only that, may hold words from the list.
+        let text = String::from_utf8_lossy(&fs::read(&f).unwrap()).to_lowercase().replace(&home, "asktap");
         let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
         for (i, w) in words.iter().enumerate() {
             let pair = words.get(i + 1).map(|n| format!("{w} {n}")).unwrap_or_default();
