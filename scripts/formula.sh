@@ -3,11 +3,11 @@
 set -eu
 v=$1
 sum() { awk -v f="asktap-$1.tar.gz" '$2 == f { print $1 }' "$2"; }
-url="https://github.com/Essentialisms/asktap/releases/download/v$v"
+url="https://github.com/john-e11s/asktap/releases/download/v$v"
 cat <<RUBY
 class Asktap < Formula
   desc "See and answer every AI agent that is waiting on you"
-  homepage "https://github.com/Essentialisms/asktap"
+  homepage "https://github.com/john-e11s/asktap"
   version "$v"
   license all_of: ["MIT", "AGPL-3.0-only"]
 

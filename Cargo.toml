@@ -6,7 +6,7 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-repository = "https://github.com/Essentialisms/asktap"
+repository = "https://github.com/john-e11s/asktap"
 
 [workspace.dependencies]
 asktap-connector = { path = "crates/connector" }

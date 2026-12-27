@@ -3,7 +3,7 @@
 # Running `asktap` opens a page that shows what it will change and asks first.
 set -eu
 
-BASE="${ASKTAP_DOWNLOAD:-https://github.com/Essentialisms/asktap/releases/latest/download}"
+BASE="${ASKTAP_DOWNLOAD:-https://github.com/john-e11s/asktap/releases/latest/download}"
 DIR="${ASKTAP_INSTALL_DIR:-$HOME/.local/bin}"
 
 fail() { echo "asktap: $1" >&2; exit 1; }
@@ -45,7 +45,7 @@ if [ "$os" = apple-darwin ]; then
   codesign --force --sign - "$DIR/asktap" 2>/dev/null || true
 fi
 v=$("$DIR/asktap" version 2>/dev/null) ||
-  fail "it was copied to $DIR but this computer won't run it. See https://github.com/Essentialisms/asktap#if-asktap-wont-run"
+  fail "it was copied to $DIR but this computer won't run it. See https://github.com/john-e11s/asktap#if-asktap-wont-run"
 
 echo "Installed $v in $DIR"
 case ":$PATH:" in
