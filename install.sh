@@ -48,6 +48,13 @@ v=$("$DIR/asktap" version 2>/dev/null) ||
   fail "it was copied to $DIR but this computer won't run it. See https://github.com/john-e11s/asktap#if-asktap-wont-run"
 
 echo "Installed $v in $DIR"
+# `curl … | sh -s connect` goes straight on to `asktap connect`. This script came in through
+# the pipe, so the answers have to come from the terminal.
+if [ $# -gt 0 ]; then
+  if (: </dev/tty) 2>/dev/null; then "$DIR/asktap" "$@" </dev/tty; else "$DIR/asktap" "$@" </dev/null; fi
+  case ":$PATH:" in *":$DIR:"*) ;; *) echo "(To type just \"asktap\", add $DIR to your PATH.)" ;; esac
+  exit 0
+fi
 case ":$PATH:" in
   *":$DIR:"*) echo "Next: asktap   (opens a page in your browser to connect your agents)" ;;
   *) echo "Next: $DIR/asktap   (opens a page in your browser to connect your agents)"; echo "(To type just \"asktap\", add $DIR to your PATH.)" ;;

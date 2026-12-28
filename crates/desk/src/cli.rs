@@ -34,7 +34,11 @@ Options for connect:
 type Done = Result<(), String>;
 
 pub fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    main_with(&std::env::args().skip(1).collect::<Vec<_>>())
+}
+
+/// The same, for a program that adds its own words to the command line.
+pub fn main_with(args: &[String]) -> ExitCode {
     let (cmd, rest) = args.split_first().map_or(("", &[][..]), |(c, r)| (c.as_str(), r));
     if cmd == "hook" {
         hook::run(rest.first().map_or("", String::as_str), rest.get(1..).unwrap_or_default());
@@ -42,7 +46,7 @@ pub fn main() -> ExitCode {
     }
     let done = Paths::from_env().and_then(|p| match cmd {
         "" => start(&p, &[]),
-        o if o.starts_with("--") && !matches!(o, "--help" | "--version") => start(&p, &args),
+        o if o.starts_with("--") && !matches!(o, "--help" | "--version") => start(&p, args),
         "connect" => connect(&p, rest),
         "disconnect" => disconnect(&p),
         "open" => open(&p),
@@ -128,8 +132,18 @@ fn computer() -> &'static str {
     if cfg!(target_os = "macos") { "Mac" } else { "computer" }
 }
 
-fn free_port(wanted: Option<u16>) -> Result<u16, String> {
+const PORT_WAIT: Duration = Duration::from_secs(20);
+
+/// `ours`: the desk that was just stopped had it. The system can take a moment to let go.
+fn free_port(wanted: Option<u16>, ours: Option<u16>) -> Result<u16, String> {
     let free = |p: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, p)).is_ok();
+    let start = std::time::Instant::now();
+    while let Some(p) = wanted.filter(|p| ours == Some(*p) && !free(*p)) {
+        if start.elapsed() > PORT_WAIT {
+            return Err(format!("port {p} is still in use, {} seconds after the old desk stopped", PORT_WAIT.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     match wanted {
         Some(p) if free(p) => Ok(p),
         Some(p) => Err(format!("port {p} is in use")),
@@ -193,8 +207,8 @@ fn connect(p: &Paths, args: &[String]) -> Done {
         println!("  {:<28}{}{}", what, s.dim(how), if i + 1 == n { "\n" } else { "" });
     }
     if !o.yes && !confirm(&s, &format!("Connect this {}?", computer()))? {
-        println!("Nothing was changed.");
-        return Ok(());
+        // Not a success: whatever was to follow must not happen either.
+        return Err("nothing was changed".into());
     }
     apply(p, &o, &plan)?;
     println!("{}", s.good("✓ Connected."));
@@ -206,18 +220,51 @@ fn connect(p: &Paths, args: &[String]) -> Done {
 }
 
 /// Make the changes the plan lists, start the desk and wait until it answers.
+/// If that fails, the desk that ran before runs again: a failed update must not switch it off.
 fn apply(p: &Paths, o: &Options, plan: &Plan) -> Done {
+    let old = Manifest::load(p).service;
+    let had = Config::load(p);
+    // Another port than now: look before anything is stopped.
+    if let Some(port) = o.port.filter(|n| old.is_none() || had.as_ref().is_none_or(|c| c.port != *n)) {
+        free_port(Some(port), None)?;
+    }
+    let done = change(p, o, plan);
+    if let (Err(e), Some(old)) = (&done, old) {
+        if Client::new(p).and_then(|c| c.get("/api/asks")).is_ok() {
+            return done;
+        }
+        if let Some(c) = had {
+            let _ = c.save(p);
+        }
+        let login_item = !matches!(old, service::Installed::Process);
+        let back = service::install(p, login_item).and_then(|s| {
+            let mut m = Manifest::load(p);
+            m.service = Some(s);
+            m.save(p)
+        });
+        let back = back.map_err(|e| e.to_string()).and_then(|()| answers(p));
+        return Err(match back {
+            Ok(()) => format!("{e}. The desk was started again"),
+            Err(b) => format!("{e}. The desk could not be started again either: {b}"),
+        });
+    }
+    done
+}
+
+fn change(p: &Paths, o: &Options, plan: &Plan) -> Done {
     let mut m = Manifest::load(p);
     let fail = |what: &str| {
         let what = what.to_string();
         move |e: std::io::Error| format!("{what}: {e}. Run `asktap disconnect` to undo what was done")
     };
     fsx::private_dir(&p.root).map_err(fail("could not make the AskTap folder"))?;
-    if let Some(old) = m.service.take() {
-        service::uninstall(p, &old).map_err(fail("could not stop the old desk"))?;
-    }
     let had = Config::load(p);
-    let port = free_port(o.port.or(had.as_ref().map(|c| c.port)))?;
+    let old = m.service.take();
+    if let Some(old) = &old {
+        service::uninstall(p, old).map_err(fail("could not stop the old desk"))?;
+    }
+    let had_port = had.as_ref().map(|c| c.port);
+    let port = free_port(o.port.or(had_port), had_port.filter(|_| old.is_some()))?;
     let config = Config {
         port,
         listen: o.listen.map(|i| i.to_string()).or(had.as_ref().map(|c| c.listen.clone())).unwrap_or("127.0.0.1".into()),
@@ -236,11 +283,16 @@ fn apply(p: &Paths, o: &Options, plan: &Plan) -> Done {
     }
     m.service = Some(service::install(p, !o.no_login_item).map_err(fail("could not start the desk"))?);
     m.save(p).map_err(fail("could not save the record of changes"))?;
+    answers(p).map_err(|e| format!("connected, but {e}. Details are in {}", p.short(&p.log())))
+}
+
+/// Wait until the desk that was just started answers.
+fn answers(p: &Paths) -> Done {
     let client = Client::new(p)?;
     let start = std::time::Instant::now();
     while let Err(e) = client.get("/api/asks") {
         if start.elapsed() > Duration::from_secs(15) {
-            return Err(format!("connected, but {e}. Details are in {}", p.short(&p.log())));
+            return Err(e);
         }
         std::thread::sleep(Duration::from_millis(100));
     }

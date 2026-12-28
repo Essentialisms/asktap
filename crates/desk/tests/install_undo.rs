@@ -131,3 +131,44 @@ fn nobody_to_ask_changes_nothing() {
     assert!(!h.asktap(&["connect"]).status.success());
     assert_eq!(before, snapshot(&h.home()));
 }
+
+/// The old desk is stopped, but the system hasn't let go of its port yet.
+#[test]
+fn an_update_waits_for_the_port() {
+    let h = Home::new();
+    h.connect();
+    let _ = std::process::Command::new("kill").args(["-9", &h.desk_pid()]).status();
+    let held = common::wait("the port", || std::net::TcpListener::bind(("127.0.0.1", h.port)).ok());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        drop(held);
+    });
+    h.connect();
+    release.join().unwrap();
+    assert_eq!(h.api("GET", "/api/asks", serde_json::Value::Null).0, 200);
+}
+
+/// A failed update leaves the desk running, not switched off.
+#[test]
+fn a_failed_update_leaves_a_desk() {
+    let h = Home::new();
+    h.connect();
+    let up = || h.api("GET", "/api/asks", serde_json::Value::Null).0;
+
+    // A port somebody else has: nothing is stopped.
+    let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let pid = h.desk_pid();
+    let taken = other.local_addr().unwrap().port().to_string();
+    assert!(!h.asktap(&["connect", "--yes", "--no-login-item", "--port", &taken]).status.success());
+    assert_eq!((h.desk_pid(), up()), (pid.clone(), 200));
+
+    // It fails after the old desk was stopped: the new program can't be copied.
+    let bin = h.path(".asktap/bin");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o500)).unwrap();
+    let o = h.asktap(&["connect", "--yes", "--no-login-item"]);
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("The desk was started again"));
+    assert_ne!(h.desk_pid(), pid);
+    assert_eq!(up(), 200);
+}

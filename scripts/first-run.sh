@@ -21,8 +21,10 @@ sums() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shas
 before=$(sums "$home/.claude/settings.json" "$home/.codex/config.toml")
 
 export HOME="$home" PATH="$home/.local/bin:$home/bin:/usr/bin:/bin:/usr/sbin:/sbin" ASKTAP_GRACE=0
+# Install alone changes nothing; with a command after it, it goes straight on.
 ASKTAP_DOWNLOAD="file://$dist" sh < "$repo/install.sh"
-asktap connect --yes
+[ ! -e "$home/.asktap" ]
+ASKTAP_DOWNLOAD="file://$dist" sh -s connect --yes < "$repo/install.sh"
 command=$(grep -o "'[^']*asktap' hook claude[^\"]*" "$home/.claude/settings.json" | head -1)
 sh -c "$command" < "$repo/crates/desk/tests/fixtures/stop_question.json"
 sleep 2
