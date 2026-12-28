@@ -3,7 +3,7 @@
 //! Every answer is written to disk before it is accepted, carries an id chosen by the
 //! sender, and is delivered once or reported as failed.
 use asktap_connector::Delivery;
-use asktap_connector::event::{Agent, Event, What, ends_with_question};
+use asktap_connector::event::{Agent, Event, What, ends_with_question, good_answers, split_answers};
 use asktap_connector::{fsx, fsx::now_ms};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -252,8 +252,10 @@ impl Store {
             What::Permission { text } => Some((Kind::Permission, text.clone(), vec![])),
             What::Stopped { message, still_running } => {
                 let ran = d.started.get(&id).map(|s| e.at.saturating_sub(*s));
-                if ends_with_question(message) {
-                    Some((Kind::Question, message.clone(), vec![]))
+                // The answers are the session's own. Offering some means it is asking.
+                let (text, answers) = split_answers(message);
+                if !answers.is_empty() || ends_with_question(text) {
+                    Some((Kind::Question, text.into(), answers))
                 } else if *still_running {
                     None
                 } else if known.is_some_and(|(s, ..)| matches!(s, State::Working | State::Answered)) {
@@ -297,12 +299,16 @@ impl Store {
     }
 
     /// An ask from MCP or the webhook. The same key again replaces the question.
-    pub fn external(&self, id: &str, from: &str, project: &str, text: &str) -> Result<Ask, Refused> {
+    pub fn external(&self, id: &str, from: &str, project: &str, text: &str, choices: Vec<String>) -> Result<Ask, Refused> {
         if !valid_id(id) {
             return Err(Refused::Bad("the id needs 8 to 120 letters, digits, - or _"));
         }
         if text.trim().is_empty() || text.len() > MAX_TEXT {
             return Err(Refused::Bad("the text is empty or too long"));
+        }
+        let choices: Vec<String> = choices.iter().map(|c| c.trim().to_string()).collect();
+        if !choices.is_empty() && !good_answers(&choices) {
+            return Err(Refused::Bad("give 2 to 4 different answers of at most 60 characters, or none"));
         }
         let id = format!("ext-{id}");
         let now = now_ms();
@@ -316,7 +322,7 @@ impl Store {
             transcript: String::new(),
             kind: Kind::External,
             text: text.trim().into(),
-            choices: vec![],
+            choices,
             state: State::Open,
             rev: d.asks.get(&id).map_or(1, |a| a.rev + 1),
             shown_at: now,

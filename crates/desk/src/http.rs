@@ -247,6 +247,9 @@ struct New {
     /// Your own id for it. The same id again replaces the question.
     #[serde(default)]
     id: Option<String>,
+    /// Answers to choose from. Your own words always work too.
+    #[serde(default)]
+    choices: Vec<String>,
 }
 
 fn refused(r: &Refused) -> Response {
@@ -256,7 +259,7 @@ fn refused(r: &Refused) -> Response {
 
 async fn api_new(Ax(d): Ax<App>, Json(n): Json<New>) -> Response {
     let id = n.id.unwrap_or_else(|| random_hex(8));
-    match d.store.external(&id, n.from.as_deref().unwrap_or("Webhook"), &n.project, &n.text) {
+    match d.store.external(&id, n.from.as_deref().unwrap_or("Webhook"), &n.project, &n.text, n.choices) {
         Ok(a) => (StatusCode::CREATED, Json(json!({ "id": a.id, "rev": a.rev }))).into_response(),
         Err(r) => refused(&r),
     }

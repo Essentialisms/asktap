@@ -1,9 +1,9 @@
 //! `asktap hook <agent>`: what the agent runs. It must be quick and must never
 //! get in the agent's way, so every error is swallowed and it always exits 0.
-use crate::event::{self, Event};
+use crate::event::{self, Event, What};
 use crate::{fsx, paths::Paths};
-use serde_json::Value;
-use std::io::Read;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -41,7 +41,13 @@ fn claude() -> Option<()> {
         let _ = tx.send(buf);
     });
     let v: Value = serde_json::from_slice(&rx.recv_timeout(STDIN_WAIT).ok()?).ok()?;
-    spool(&event::from_claude(&v, fsx::now_ms())?)
+    let e = event::from_claude(&v, fsx::now_ms())?;
+    let saved = spool(&e);
+    if saved.is_some() && e.what == What::Prompt {
+        let out = json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": event::NOTE } });
+        let _ = writeln!(std::io::stdout(), "{out}");
+    }
+    saved
 }
 
 fn codex(args: &[String]) -> Option<()> {

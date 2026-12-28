@@ -149,6 +149,10 @@ pub fn ask(a: &Ask, op: Option<&Op>, new_op: &str, note: Option<&str>) -> String
         let _ = write!(b, r#"<p class="problem" role="alert">{}</p>"#, esc(n));
     }
     let _ = write!(b, r#"<div class="text big">{}</div>"#, esc(&a.text));
+    // A multiple-choice question lists its choices in the text already.
+    if a.kind != Kind::Choice && !a.choices.is_empty() {
+        let _ = write!(b, r#"<p class="mute">{} suggests: {}</p>"#, who(a), esc(&a.choices.join(" · ")));
+    }
     if let Some(t) = &a.answer {
         let (class, s) = status(a, op);
         let _ = write!(b, r#"<p class="you">You: {}</p><p class="{class}">{} · {}</p>"#, esc(t), who(a), esc(&s));

@@ -126,7 +126,14 @@ impl Home {
             let (code, took, noise) = self.sh(&command, input.as_bytes());
             assert_eq!(code, Some(0), "a hook must exit 0");
             assert!(took < Duration::from_secs(1), "a hook took {took:?}");
-            assert_eq!(noise, "", "a hook must print nothing");
+            // With your message goes the note about answers. Nothing else is ever printed.
+            if ev["hook_event_name"] == "UserPromptSubmit" && !noise.is_empty() {
+                let v: Value = serde_json::from_str(&noise).expect("what Claude Code reads as context");
+                assert_eq!(v["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+                assert!(v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("Answers: "));
+            } else {
+                assert_eq!(noise, "", "a hook must print nothing");
+            }
         }
     }
 

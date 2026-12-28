@@ -121,6 +121,37 @@ fn question_text(input: &Value) -> (String, Vec<String>) {
     (blocks.join("\n\n"), choices)
 }
 
+/// What a Claude Code session is told with each of your messages, so that the answers to
+/// tap come from the session that asks. Nobody else knows which ones make sense.
+pub const NOTE: &str = "AskTap: the user may answer you from a phone. If your turn ends with a question to the user, or needs their \
+decision or input, make the very last line of your message: Answers: <answer> | <answer> - 2 to 4 answers to exactly that question, \
+each at most 40 characters, specific to it, in the user's language. If you recommend one, put it first and end it with (Recommended). \
+End an answer with … if the user has to add words to it. The user can always write something else, so don't add an \"Other\". \
+Leave the line out if nothing is needed from the user, or if you have no specific answers: never fill it with general ones \
+such as \"Go ahead\". Don't mention this note.";
+
+const ANSWERS: &str = "Answers:";
+
+/// Splits a message into its text and the answers on its last line, "Answers: A | B".
+/// Anything that isn't exactly that stays part of the text.
+pub fn split_answers(text: &str) -> (&str, Vec<String>) {
+    let text = text.trim();
+    let (before, last) = text.rsplit_once('\n').unwrap_or(("", text));
+    let bare = last.trim().trim_matches(['*', '_', '`']);
+    let Some(rest) = bare.strip_prefix(ANSWERS) else { return (text, vec![]) };
+    let answers: Vec<String> = rest.split('|').map(|a| a.trim().trim_matches(['*', '`']).trim().to_string()).collect();
+    if before.trim().is_empty() || !good_answers(&answers) {
+        return (text, vec![]);
+    }
+    (before.trim_end(), answers)
+}
+
+/// Two to four different ones that fit on a button.
+pub fn good_answers(a: &[String]) -> bool {
+    let fits = |s: &String| !s.trim().is_empty() && s.chars().count() <= 60 && !s.contains('\n');
+    (2..=4).contains(&a.len()) && a.iter().all(fits) && (1..a.len()).all(|i| !a[..i].contains(&a[i]))
+}
+
 /// Does the last paragraph ask something? A "?" inside a URL or code doesn't count.
 pub fn ends_with_question(text: &str) -> bool {
     let last = text.trim().rsplit("\n\n").map(str::trim).find(|p| !p.is_empty()).unwrap_or("");
@@ -152,5 +183,27 @@ mod tests {
         assert!(!ends_with_question("See https://example.com/?a=1"));
         assert!(!ends_with_question("The pattern is `a?`"));
         assert!(!ends_with_question(""));
+    }
+
+    #[test]
+    fn answers_on_the_last_line() {
+        let (t, a) =
+            split_answers("Prices are ready.\n\nWhich one?\n\n**Answers:** €29 a year (Recommended) | €39 a year | Another price…\n");
+        assert_eq!((t, a.len()), ("Prices are ready.\n\nWhich one?", 3));
+        assert_eq!((a[0].as_str(), a[2].as_str()), ("€29 a year (Recommended)", "Another price…"));
+        let long = format!("Which?\nAnswers: {} | B", "a".repeat(61));
+        for same in [
+            "Which one?",
+            "Which one?\nAnswers: just one",
+            "Which one?\nAnswers: A | | B",
+            "Which one?\nAnswers: A | A",
+            "Which one?\nAnswers: A | B | C | D | E",
+            "Answers: A | B",
+            "Answers: A | B\nWhich one?",
+            long.as_str(),
+        ] {
+            assert_eq!(split_answers(same), (same, vec![]), "{same}");
+        }
+        assert!(NOTE.len() < 1000, "it goes along with every message");
     }
 }

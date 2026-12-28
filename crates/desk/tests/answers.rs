@@ -45,6 +45,29 @@ fn every_event_does_its_part() {
 }
 
 #[test]
+fn the_answers_to_tap_are_the_sessions_own() {
+    let h = Home::new();
+    h.connect();
+    h.hook("user_prompt_submit");
+    let says = |t: &str| h.hook_raw(&fixture("stop_question").replace("Should I continue?", t));
+    says("Which plan first?\\n\\nAnswers: Yearly (Recommended) | Monthly | Another one…");
+    let a = h.wait_ask("the question", |a| a["state"] == "open");
+    assert_eq!(a["text"], "Blue it is.\n\nWhich plan first?");
+    assert_eq!(a["choices"], json!(["Yearly (Recommended)", "Monthly", "Another one…"]));
+    says("Tell me the price.\\nAnswers: €29 | €39"); // no question mark, but it is asking
+    let b = h.wait_ask("the request", |b| b["rev"].as_u64() > a["rev"].as_u64());
+    assert_eq!((&b["kind"], &b["choices"]), (&json!("question"), &json!(["€29", "€39"])));
+    says("Shall I go on?");
+    let c = h.wait_ask("one without answers", |c| c["rev"].as_u64() > b["rev"].as_u64());
+    assert_eq!(c["choices"], json!([]), "none of its own: none at all");
+
+    let new = |choices: Value| h.api("POST", "/api/asks", json!({ "id": "build-42", "text": "Deploy build 42?", "choices": choices }));
+    assert_eq!(new(json!(["Deploy it"])).0, 400);
+    assert_eq!(new(json!(["Deploy it", "Not today"])).0, 201);
+    assert_eq!(h.api("GET", "/api/asks/ext-build-42", Value::Null).1["choices"], json!(["Deploy it", "Not today"]));
+}
+
+#[test]
 fn an_answer_goes_into_the_same_session_once() {
     let (h, rev) = asked();
     h.agents("background", "idle");

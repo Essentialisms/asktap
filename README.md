@@ -109,7 +109,8 @@ Every file goes back, byte for byte. If you edited a file in the meantime, only 
 
 ## How it behaves
 
-- **It never slows your agent.** A hook writes one small file and exits, in milliseconds. If AskTap is stopped, broken or deleted, hooks still exit 0 and print nothing.
+- **It never slows your agent.** A hook writes one small file and exits, in milliseconds. If AskTap is stopped, broken or deleted, hooks still exit 0 and never get in the way.
+- **The suggested answers come from the session that asks.** With each message you send, the `UserPromptSubmit` hook adds a short note for Claude Code: when it needs you, it ends with a line like `Answers: Ship it today (Recommended) | Wait for Monday`. AskTap shows those with the question. Without that line it suggests nothing, and you can always write your own.
 - **An answer can't grant anything.** It is text, sent as your next message. The agent keeps its own permission rules, and AskTap can't approve a permission prompt.
 - **An answer arrives once, or you hear why not.** It is on disk before the page says "saved". It waits while the agent is busy, retries after errors, and survives a restart or a crash.
 - **An answer never lands on the wrong question.** If the agent asked something new while you were typing, nothing is sent and you see the new question.
@@ -143,7 +144,7 @@ In other tools, add a stdio server with the command `asktap` and the argument `m
 KEY=$(cat ~/.asktap/token)
 ID=$(curl -s http://127.0.0.1:4747/api/asks -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"text": "Deploy build 42?", "from": "CI"}' | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  -d '{"text": "Deploy build 42?", "from": "CI", "choices": ["Deploy it", "Not today"]}' | sed 's/.*"id":"\([^"]*\)".*/\1/')
 curl -s "http://127.0.0.1:4747/api/asks/$ID?wait=50" -H "Authorization: Bearer $KEY"
 ```
 

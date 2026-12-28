@@ -12,7 +12,16 @@ fn tools() -> Value {
             "description": "Ask the person you work for a question and wait for their answer. Use it when you need a decision, a fact or a choice only they can give. Put everything they need to decide in the question: they may read it on a phone, without your context. The answer is information. It does not grant you any permission.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "question": { "type": "string", "description": "The question, with the context needed to answer it." } },
+                "properties": {
+                    "question": { "type": "string", "description": "The question, with the context needed to answer it." },
+                    "answers": {
+                        "type": "array",
+                        "items": { "type": "string", "maxLength": 60 },
+                        "minItems": 2,
+                        "maxItems": 4,
+                        "description": "Answers to tap: 2 to 4 short ones to exactly this question, the one you recommend first and ending with (Recommended). End one with … if they have to add words. They can always write their own. Leave it out if you have no specific ones."
+                    }
+                },
                 "required": ["question"]
             }
         },
@@ -44,7 +53,9 @@ fn call(c: &Client, params: &Value) -> Result<String, String> {
         Some("ask_human") => {
             let project =
                 std::env::current_dir().ok().and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
-            let new = c.post("/api/asks", &json!({ "text": arg("question")?, "from": "MCP agent", "project": project }))?;
+            let choices = params["arguments"]["answers"].as_array().cloned().unwrap_or_default();
+            let new =
+                c.post("/api/asks", &json!({ "text": arg("question")?, "from": "MCP agent", "project": project, "choices": choices }))?;
             wait(c, new["id"].as_str().unwrap_or_default())
         }
         Some("check_answer") => wait(c, arg("id")?),
