@@ -52,7 +52,7 @@ Each clip shows one job AskTap does. The badge says what you can use today.
 ### Level 1 · Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/john-e11s/asktap/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Essentialisms/asktap/main/install.sh | sh
 ```
 
 One small program in `~/.local/bin`. It changes nothing else.
