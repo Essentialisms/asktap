@@ -5,10 +5,12 @@
 //! AskTap never adds a permission option: an answer can't grant more than the
 //! agent already has.
 use crate::Delivery;
+use crate::paths::Paths;
 use serde::Deserialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -29,8 +31,18 @@ pub struct Claude {
 }
 
 impl Claude {
-    /// Run the CLI with a deadline. Output is only read from pipes, never through a shell.
+    /// Run the CLI with a deadline. What it prints, or if it failed also what it complains about.
     pub fn run(&self, args: &[&str], cwd: Option<&Path>, limit: Duration) -> Result<(bool, String), String> {
+        let (ok, mut text, notes) = self.run_all(args, cwd, limit)?;
+        if !ok {
+            text.push_str(&notes);
+        }
+        Ok((ok, text))
+    }
+
+    /// The same, with its notes (stderr) apart: they matter also when it says all went well.
+    /// Output is only read from pipes, never through a shell.
+    pub fn run_all(&self, args: &[&str], cwd: Option<&Path>, limit: Duration) -> Result<(bool, String, String), String> {
         let mut cmd = Command::new(&self.bin);
         cmd.args(args).env("PATH", &self.path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // When the desk was started from inside a session, don't pass that session's identity on.
@@ -70,11 +82,7 @@ impl Claude {
             }
             std::thread::sleep(Duration::from_millis(25));
         };
-        let mut text = out.join().unwrap_or_default();
-        if !status.success() {
-            text.push_str(&err.join().unwrap_or_default());
-        }
-        Ok((status.success(), text))
+        Ok((status.success(), out.join().unwrap_or_default(), err.join().unwrap_or_default()))
     }
 
     pub fn sessions(&self) -> Result<Vec<Session>, String> {
@@ -85,15 +93,17 @@ impl Claude {
         serde_json::from_str(&out).map_err(|e| format!("claude agents: {e}"))
     }
 
-    fn find(&self, session: &str) -> Result<Option<Session>, String> {
-        Ok(self.sessions()?.into_iter().find(|s| s.session_id.as_deref() == Some(session)))
-    }
-
     pub fn deliver(&self, session: &str, cwd: &str, text: &str) -> Delivery {
-        let live = match self.find(session) {
-            Ok(s) => s.filter(|s| s.pid.is_some()),
+        // One at a time: two at once for the same session would start a copy.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let list = match self.sessions() {
+            Ok(l) => l,
             Err(e) => return Delivery::Retry(e),
         };
+        let of = |s: &&Session| s.session_id.as_deref() == Some(session);
+        // It can be listed twice. The one that runs counts.
+        let live = list.iter().find(|s| of(s) && s.pid.is_some());
         if let Some(s) = live {
             if s.kind.as_deref() == Some("interactive") {
                 return Delivery::Wait(
@@ -103,15 +113,17 @@ impl Claude {
             if s.status.as_deref() == Some("busy") {
                 return Delivery::Wait("The agent is working. Your answer goes in when it pauses.".into());
             }
-            let Some(id) = s.id else { return Delivery::Retry("this session has no id yet".into()) };
-            if let Err(e) = self.run(&["stop", &id], None, Duration::from_secs(30)) {
+            let Some(id) = &s.id else { return Delivery::Retry("this session has no id yet".into()) };
+            if let Err(e) = self.run(&["stop", id], None, Duration::from_secs(30)) {
                 return Delivery::Retry(e);
             }
-            // Resuming while the old process is alive would start a copy instead.
+            // Resuming while the old process is alive would start a copy instead. The list
+            // drops the process a moment before it is really gone, so ask the system as well.
             let start = Instant::now();
             loop {
-                match self.find(session) {
-                    Ok(Some(s)) if s.pid.is_some() => {}
+                match self.sessions() {
+                    Ok(l) if l.iter().any(|x| x.id == s.id && x.pid.is_some()) => {}
+                    Ok(_) if s.pid.is_some_and(alive) => {}
                     Ok(_) => break,
                     Err(e) => return Delivery::Retry(e),
                 }
@@ -121,26 +133,66 @@ impl Claude {
                 std::thread::sleep(Duration::from_millis(200));
             }
         }
+        let job = live.and_then(|s| s.id.clone());
+        let wake = Paths::from_env().ok().and_then(|p| job_id(&p.claude_dir.join("jobs"), session, job.as_deref()));
         let dir = Path::new(cwd);
         let dir = dir.is_dir().then_some(dir);
-        match self.run(&["--bg", "--resume", session, "--", text], dir, Duration::from_secs(60)) {
-            Ok((_, out)) if out.contains("started a copy") => {
-                if let Some(copy) = copy_id(&out) {
-                    let _ = self.run(&["stop", &copy], None, Duration::from_secs(30));
-                    let _ = self.run(&["rm", &copy], None, Duration::from_secs(30));
+        match self.run_all(&["--bg", "--resume", wake.as_deref().unwrap_or(session), "--", text], dir, Duration::from_secs(60)) {
+            Ok((ok, out, notes)) => {
+                if let Some(copy) = copied(&notes) {
+                    // Away with it, unless it was there before. Not sent again: the copy may have acted on it.
+                    if !list.iter().any(|s| s.id.as_deref() == Some(&copy)) {
+                        let _ = self.run(&["stop", &copy], None, Duration::from_secs(30));
+                        let _ = self.run(&["rm", &copy], None, Duration::from_secs(30));
+                    }
+                    let why = "Claude Code opened a copy instead of this session, so AskTap closed the copy.";
+                    return Delivery::Fail(format!("{why} Look at the session before you answer again."));
                 }
-                Delivery::Retry("the session was still running".into())
+                if ok {
+                    return Delivery::Sent;
+                }
+                let why = out + &notes;
+                if why.contains("No conversation found") {
+                    return Delivery::Fail("Claude Code no longer has this session.".into());
+                }
+                Delivery::Retry(tail(&why))
             }
-            Ok((true, _)) => Delivery::Sent,
-            Ok((false, out)) if out.contains("No conversation found") => Delivery::Fail("Claude Code no longer has this session.".into()),
-            Ok((false, out)) => Delivery::Retry(tail(&out)),
             Err(e) => Delivery::Retry(e),
         }
     }
 }
 
-fn copy_id(out: &str) -> Option<String> {
-    let rest = out.split("copy as ").nth(1)?;
+/// Is there still a process with this number that is ours?
+fn alive(pid: u64) -> bool {
+    let mut c = Command::new("/bin/kill");
+    c.args(["-0", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.status().is_ok_and(|s| s.success())
+}
+
+/// A background job keeps its own id when its conversation gets a new one, as after
+/// `/clear`. Resuming the conversation would open a second job for it, without its name.
+/// Waking the job by its own full id goes on where it was.
+fn job_id(jobs: &Path, session: &str, live: Option<&str>) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Job {
+        session_id: String,
+        resume_session_id: Option<String>,
+    }
+    let read = |dir: PathBuf| {
+        let file = dir.join("state.json");
+        let job: Job = crate::fsx::read_json(&file)?;
+        Some((file.metadata().ok()?.modified().ok()?, dir.file_name()?.to_string_lossy().into_owned(), job))
+    };
+    let all = std::fs::read_dir(jobs).ok()?.flatten().filter_map(|d| read(d.path()));
+    let of = all.filter(|(_, _, j)| j.resume_session_id.as_deref().unwrap_or(&j.session_id) == session);
+    of.max_by_key(|(at, name, _)| (live == Some(name), *at)).map(|(_, _, j)| j.session_id)
+}
+
+/// The id of the copy, if Claude Code started one instead of going on with the session.
+/// It says so only in a note, and calls that a success. Its ids alone prove nothing.
+fn copied(notes: &str) -> Option<String> {
+    let rest = notes.split_once("copy as ").or_else(|| notes.split_once("copy of that conversation as "))?.1;
     let id: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
     (id.len() >= 6).then_some(id)
 }
@@ -194,7 +246,11 @@ mod tests {
 
     #[test]
     fn finds_the_copy() {
-        assert_eq!(copy_id("started a copy as 1a2b3c4d · x"), Some("1a2b3c4d".into()));
-        assert_eq!(copy_id("backgrounded · 1a2b3c4d"), None);
+        let note = "note: session ab5cf616 is already running in the background, so this started a copy as cabfcc72. `claude attach ab5cf616` opens the original.";
+        assert_eq!(copied(note), Some("cabfcc72".into()));
+        assert_eq!(copied("so this started a restricted copy as cabfcc72."), Some("cabfcc72".into()));
+        assert_eq!(copied("note: started a copy of that conversation as 37378c35. To continue"), Some("37378c35".into()));
+        assert_eq!(copied("note: woke session ab5cf616 with its saved options (-n)."), None);
+        assert_eq!(copied(""), None);
     }
 }

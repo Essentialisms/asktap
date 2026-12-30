@@ -86,6 +86,48 @@ fn an_answer_goes_into_the_same_session_once() {
 }
 
 #[test]
+fn never_a_copy_of_the_session() {
+    let (h, rev) = asked();
+    h.agent_with_process();
+    assert_eq!(h.reply("op-test-0101", rev, "Blue").0, 202);
+    wait("the answer to be sent", || (h.op("op-test-0101")["state"] == "done").then_some(()));
+    let calls = h.calls();
+    assert_eq!((calls.matches("resume ").count(), calls.contains("rm ")), (1, false), "it waits until the old one is gone: {calls}");
+
+    // Should Claude Code start one anyway, that is no success. Away with it, and you hear
+    // about it: the copy may have acted on the answer, so it doesn't go out twice.
+    h.hook("stop_question");
+    let a = h.wait_ask("the next question", |a| a["state"] == "open" && a["rev"].as_u64() > Some(rev));
+    fs::write(h.fake.join("copies"), "").unwrap();
+    assert_eq!(h.reply("op-test-0102", a["rev"].as_u64().unwrap(), "Red").0, 202);
+    let a = h.wait_ask("the question to come back", |a| a["state"] == "open" && !a["problem"].is_null());
+    assert!(a["problem"].as_str().unwrap().contains("a copy"));
+    let calls = h.calls();
+    assert!(calls.contains("stop cabfcc72") && calls.contains("rm cabfcc72"), "{calls}");
+    assert_eq!(calls.matches("arg:Red").count(), 1, "{calls}");
+}
+
+#[test]
+fn wakes_the_job_the_session_runs_in() {
+    let (h, rev) = asked();
+    // After /clear the job runs a session with another id. An older AskTap left a second, dead entry for it.
+    let own = "beefbeef-1111-4222-8333-444444444444";
+    let list = json!([{ "id": "00000000", "sessionId": SESSION, "kind": "background" },
+        { "pid": 1, "id": "beefbeef", "sessionId": SESSION, "kind": "background", "status": "idle" }]);
+    fs::write(h.fake.join("agents.json"), list.to_string()).unwrap();
+    for (id, full) in [("beefbeef", own), ("00000000", SESSION)] {
+        fs::create_dir_all(h.path(&format!(".claude/jobs/{id}"))).unwrap();
+        fs::write(h.path(&format!(".claude/jobs/{id}/state.json")), json!({ "sessionId": full, "resumeSessionId": SESSION }).to_string())
+            .unwrap();
+    }
+    assert_eq!(h.reply("op-test-0103", rev, "Blue").0, 202);
+    wait("the answer to be sent", || (h.op("op-test-0103")["state"] == "done").then_some(()));
+    let calls = h.calls();
+    assert!(calls.contains("stop beefbeef\n") && calls.contains(&format!("resume {own}\n")), "{calls}");
+    assert!(!calls.contains("rm ") && calls.matches("resume ").count() == 1, "another id is no copy: {calls}");
+}
+
+#[test]
 fn never_answers_a_newer_question() {
     let (h, rev) = asked();
     let newer = fixture("stop_question").replace("Should I continue?", "Delete the database?");

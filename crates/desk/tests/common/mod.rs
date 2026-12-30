@@ -28,12 +28,20 @@ D="$FAKE_DIR"; [ -n "$D" ] || D="$(dirname "$0")"
 case "$1" in
   --version) echo "2.1.354 (Claude Code)" ;;
   agents) cat "$D/agents.json" ;;
-  stop) echo "stop $2" >> "$D/calls"; echo '[]' > "$D/agents.json"; echo "stopped $2" ;;
+  stop) echo "stop $2" >> "$D/calls"; echo '[]' > "$D/agents.json"; echo "stopped $2"
+    # Like the real one: gone from the list at once, but its process lives on for a moment.
+    [ -f "$D/pid" ] && { (sleep 1; kill "$(cat "$D/pid")") >/dev/null 2>&1 & } ;;
+  rm) echo "rm $2" >> "$D/calls" ;;
   --bg)
     [ -f "$D/slow" ] && { : > "$D/started"; sleep 3; }
     { echo "resume $3"; for a in "$@"; do printf 'arg:%s\n' "$a"; done; } >> "$D/calls"
+    if [ -f "$D/copies" ] || { [ -f "$D/pid" ] && kill -0 "$(cat "$D/pid")" 2>/dev/null; }; then
+      rm -f "$D/copies"
+      echo "note: session 00000000 is already running in the background, so this started a copy as cabfcc72." >&2
+      echo "backgrounded · cabfcc72 · shop"; exit 0
+    fi
     [ -f "$D/fail" ] && { echo "No conversation found with session ID" >&2; exit 1; }
-    echo "backgrounded · 00000000 · shop" ;;
+    echo "backgrounded · $(echo "$3" | cut -c1-8) · shop" ;;
 esac
 "#;
 
@@ -218,6 +226,17 @@ impl Home {
             json!([{ "pid": 1, "id": "00000000", "cwd": "/home/dev/shop-api", "kind": kind, "startedAt": 1, "sessionId": SESSION, "name": "shop", "status": status, "state": "working" }]).to_string(),
         )
         .unwrap();
+    }
+
+    /// The same, with a process that really runs.
+    pub fn agent_with_process(&self) {
+        self.agents("background", "idle");
+        let mut c = Command::new("sleep").arg("60").spawn().unwrap();
+        let list = fs::read_to_string(self.fake.join("agents.json")).unwrap();
+        fs::write(self.fake.join("agents.json"), list.replace("\"pid\":1,", &format!("\"pid\":{},", c.id()))).unwrap();
+        assert!(fs::read_to_string(self.fake.join("agents.json")).unwrap().contains(&c.id().to_string()));
+        fs::write(self.fake.join("pid"), c.id().to_string()).unwrap();
+        std::thread::spawn(move || c.wait());
     }
 
     pub fn desk_pid(&self) -> String {
